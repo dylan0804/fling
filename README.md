@@ -3,7 +3,7 @@
 A peer-to-peer file transfer app built entirely in Rust. Sending files has never been easier.
 
 ## Web-based version
-https://dylanch.pro/fling
+https://it-compiles.dev/fling
 
 ## How it works
 
