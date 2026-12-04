@@ -5,13 +5,14 @@ use futures_util::{SinkExt, StreamExt};
 use iroh::protocol::Router;
 use iroh_blobs::{
     api::remote::GetProgressItem, format::collection::Collection,
-    get::request::get_hash_seq_and_sizes, ticket::BlobTicket, BlobFormat,
+    get::request::get_hash_seq_and_sizes, hashseq::HashSeq, ticket::BlobTicket, BlobFormat,
+    HashAndFormat,
 };
 use names::{Generator, Name};
 use rfd::AsyncFileDialog;
 use serde_json::{self};
 use shared::{
-    app_events::AppEvent, network::Network, ui_events::UIEvent,
+    app_events::AppEvent, network::Network, try_or_continue, ui_events::UIEvent,
     websocket_messages::WebSocketMessage,
 };
 use tokio::sync::mpsc;
@@ -23,19 +24,6 @@ use crate::iroh_node::IrohNode;
 mod iroh_node;
 
 const WS_URL: &str = "wss://fling-server.fly.dev/ws";
-
-macro_rules! try_or_continue {
-    ($result:expr, $tx:expr, $msg:expr) => {
-        match $result {
-            Ok(val) => val,
-            Err(e) => {
-                $tx.send(AppEvent::FatalError(anyhow!(e).context($msg)))
-                    .ok();
-                continue;
-            }
-        }
-    };
-}
 
 pub struct NativeNetwork {
     tx: mpsc::UnboundedSender<AppEvent>,
@@ -66,17 +54,12 @@ impl NativeNetwork {
                 let iroh_node = IrohNode::new(download_dir_1, nickname)
                     .await
                     .context("Iroh node initialization failed")?;
-
-                let router = Router::builder(iroh_node.endpoint.clone())
-                    .accept(iroh_blobs::ALPN, iroh_node.blobs.clone())
-                    .spawn();
-
-                Ok::<_, anyhow::Error>((iroh_node, router))
+                Ok(iroh_node)
             };
 
             tokio::spawn(async move {
                 match tokio::try_join!(ws_init, iroh_init) {
-                    Ok(((mut sender, mut receiver), (iroh_node, router))) => {
+                    Ok(((mut sender, mut receiver), iroh_node)) => {
                         // get ws msg
                         let tx_clone_1 = tx_clone.clone();
                         tokio::spawn(async move {
@@ -154,6 +137,17 @@ impl NativeNetwork {
                                                 continue;
                                             }
                                         };
+                                        let mut c = iroh_node.store.tags().list().await.unwrap();
+                                        while let Some(d) = c.next().await {
+                                            match d {
+                                                Ok(t) => {
+                                                    println!("got tag {} {}", t.name, t.hash);
+                                                }
+                                                Err(e) => {
+                                                    println!("tag error {e:?}");
+                                                }
+                                            }
+                                        }
 
                                         let downloader =
                                             iroh_node.store.downloader(&iroh_node.endpoint);
@@ -235,6 +229,7 @@ impl NativeNetwork {
                                                     Ok(c) => {
                                                         for (f, h) in c.into_iter() {
                                                             let p = download_dir.join(f);
+
                                                             if let Err(e) = iroh_node
                                                                 .store
                                                                 .blobs()
@@ -264,7 +259,8 @@ impl NativeNetwork {
                                             }
                                         }
 
-                                        let _ = &router;
+                                        let s = iroh_node.store.tags().delete_all().await.unwrap();
+                                        println!("{} was deleted", s);
                                     }
                                     _ => {
                                         let websocket_msg =

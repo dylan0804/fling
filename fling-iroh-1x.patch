@@ -1,0 +1,96 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 889f8f5..c1ee1a4 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -16,8 +16,8 @@ anyhow = "1.0.100"
+ tokio = { version = "1.48.0", default-features = false }
+ serde = { version = "1.0.228", features = ["derive"] }
+ serde_json = "1.0.145"
+-iroh = { version = "0.95.1", default-features = false }
+-iroh-blobs = { version = "0.97.0", default-features = false }
++iroh = { version = "1.6.0", default-features = false }
++iroh-blobs = { version = "0.105.0", default-features = false }
+ 
+ # [profile.release]
+ # opt-level = 2 # fast and small wasm
+diff --git a/fling-native/src/iroh_node.rs b/fling-native/src/iroh_node.rs
+index 160c27c..5c1922e 100644
+--- a/fling-native/src/iroh_node.rs
++++ b/fling-native/src/iroh_node.rs
+@@ -2,7 +2,7 @@ use std::path::PathBuf;
+ 
+ use anyhow::{anyhow, Result};
+ use futures_util::{stream, StreamExt};
+-use iroh::{protocol::Router, Endpoint};
++use iroh::{endpoint::presets, protocol::Router, Endpoint};
+ use iroh_blobs::{
+     api::{
+         blobs::{AddBytesOptions, AddPathOptions, AddProgressItem},
+@@ -28,7 +28,7 @@ pub struct IrohNode {
+ 
+ impl IrohNode {
+     pub async fn new(download_dir: PathBuf, path: String) -> Result<Self> {
+-        let endpoint = Endpoint::bind().await?;
++        let endpoint = Endpoint::bind(presets::N0).await?;
+         let store = FsStore::load(download_dir.join(format!("fling-{}", path))).await?;
+         let blobs = BlobsProtocol::new(&store, None);
+         let router = Router::builder(endpoint.clone())
+diff --git a/fling-native/src/main.rs b/fling-native/src/main.rs
+index e5e635c..b1dfbc9 100644
+--- a/fling-native/src/main.rs
++++ b/fling-native/src/main.rs
+@@ -248,7 +248,7 @@ impl NativeNetwork {
+                                                     }
+                                                     Err(e) => {
+                                                         tx_clone
+-                                                            .send(AppEvent::FatalError(e.context(
++                                                            .send(AppEvent::FatalError(anyhow!(e).context(
+                                                                 "Error loading collection",
+                                                             )))
+                                                             .ok();
+@@ -258,7 +258,7 @@ impl NativeNetwork {
+                                             Err(e) => {
+                                                 tx_clone
+                                                     .send(AppEvent::FatalError(
+-                                                        e.context("Download failed"),
++                                                        anyhow!(e).context("Download failed"),
+                                                     ))
+                                                     .ok();
+                                             }
+diff --git a/fling-wasm/Cargo.toml b/fling-wasm/Cargo.toml
+index 6080fdb..d8859e8 100644
+--- a/fling-wasm/Cargo.toml
++++ b/fling-wasm/Cargo.toml
+@@ -23,8 +23,8 @@ web-sys = { version = "0.3.70", features = [
+   "ReadableStream",
+   "ReadableStreamDefaultReader",
+ ] }
+-iroh = { version = "0.95.1", default-features = false }
+-iroh-blobs = { version = "0.97.0", default-features = false }
++iroh = { version = "1.6.0", default-features = false }
++iroh-blobs = { version = "0.105.0", default-features = false }
+ futures = "0.3.31"
+ rfd = { version = "0.17.1", features = ["file-handle-inner"] }
+ bytes = "1.11.0"
+diff --git a/fling-wasm/src/iroh_node.rs b/fling-wasm/src/iroh_node.rs
+index d278de4..bd438ab 100644
+--- a/fling-wasm/src/iroh_node.rs
++++ b/fling-wasm/src/iroh_node.rs
+@@ -2,7 +2,7 @@ use anyhow::Result;
+ use bytes::Bytes;
+ use eframe::wasm_bindgen::JsCast;
+ use futures::{channel::mpsc::UnboundedSender, stream, SinkExt, StreamExt};
+-use iroh::{protocol::Router, Endpoint};
++use iroh::{endpoint::presets, protocol::Router, Endpoint};
+ use iroh_blobs::{
+     api::{blobs::AddProgressItem, TempTag},
+     format::collection::Collection,
+@@ -25,7 +25,7 @@ pub struct IrohNode {
+ 
+ impl IrohNode {
+     pub async fn new() -> Result<Self> {
+-        let endpoint = Endpoint::bind().await?;
++        let endpoint = Endpoint::bind(presets::N0).await?;
+         let store = MemStore::default();
+         let blobs_protocol = BlobsProtocol::new(&store, None);
+         let router = Router::builder(endpoint.clone())
