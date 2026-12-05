@@ -170,82 +170,96 @@ In the browser:
 4. `docker compose logs server | grep heartbeat` shows the two surviving replicas dropping the dead one.
 5. `docker compose up -d` starts a third replica again.
 
-From the terminal, `scripts/kill-demo.sh` runs the same experiment with five headless clients and prints what each of them receives. The client `ghost` does not reconnect and stands for a client that died together with its replica.
+From the terminal, `scripts/kill-demo.sh` runs the same experiment with headless clients and prints what each of them receives. The client `ghost` does not reconnect and stands for a client that died together with its replica.
 
 ```bash
 docker compose up -d --build
 scripts/kill-demo.sh
 ```
 
-Output of one run. This run used three server processes started by hand with the names `server-1` to `server-3`. Under Docker Compose the replica names are container ids.
+Output of one run against the Docker Compose stack. The replica names are container ids. `brave-cat-253` and `brave-dog-95` are two browser tabs that were open during the run.
 
 ```
-== 1. Five clients connect through the load balancer
-alice is on replica server-1
-bob is on replica server-2
-carol is on replica server-3
-dave is on replica server-1
-ghost is on replica server-2
+== 1. Clients connect through the load balancer
+alice is on replica deb632965169
+bob is on replica 3e0416c96942
+carol is on replica a5fc99f0141e
+dave is on replica 3e0416c96942
+erin is on replica a5fc99f0141e
+ghost is on replica deb632965169
 
-== 2. Every replica reports the same five users (GET /status)
-{"local_users":["alice","dave"],"peer_users":{"server-2":["bob","ghost"],"server-3":["carol"]},"replica":"server-1"}
-{"local_users":["bob","ghost"],"peer_users":{"server-1":["alice","dave"],"server-3":["carol"]},"replica":"server-2"}
-{"local_users":["carol"],"peer_users":{"server-1":["alice","dave"],"server-2":["bob","ghost"]},"replica":"server-3"}
+== 2. Every replica reports the same users (GET /status)
+{"local_users":["alice","brave-cat-253","brave-dog-95","ghost"],"peer_users":{"3e0416c96942":["bob","dave"],"a5fc99f0141e":["carol","erin"]},"replica":"deb632965169"}
+{"local_users":["bob","dave"],"peer_users":{"a5fc99f0141e":["carol","erin"],"deb632965169":["alice","brave-cat-253","brave-dog-95","ghost"]},"replica":"3e0416c96942"}
+{"local_users":["carol","erin"],"peer_users":{"3e0416c96942":["bob","dave"],"deb632965169":["alice","brave-cat-253","brave-dog-95","ghost"]},"replica":"a5fc99f0141e"}
 
-== 3. A ticket from dave (server-1) reaches bob (server-2)
-[  1.0s] bob: ReceiveFile("demo-ticket")
+== 3. A ticket from erin (a5fc99f0141e) reaches bob (3e0416c96942)
+[  1.6s] bob: ReceiveFile("ticket-from-erin")
 
-== 4. kill -9 server-2
+== 4. docker kill deb632965169
 ghost does not reconnect. It stands for a client that died with its replica.
 
 == 5. What each client received (seconds since the client started)
-[  0.0s] alice: Welcome { replica: "server-1" }
-[  0.0s] alice: RegisterSuccess([])
+[  0.0s] alice: Welcome { replica: "deb632965169" }
+[  0.0s] alice: RegisterSuccess(["brave-cat-253", "brave-dog-95"])
 [  0.1s] alice: UserJoined("alice")
-[  0.5s] alice: UserJoined("bob")
-[  1.0s] alice: UserJoined("carol")
-[  1.5s] alice: UserJoined("dave")
-[  2.0s] alice: UserJoined("ghost")
-[  8.2s] alice: UserLeft("ghost")
-[  0.0s] bob: Welcome { replica: "server-2" }
-[  0.0s] bob: RegisterSuccess(["alice"])
-[  0.0s] bob: UserJoined("bob")
+[  0.4s] alice: UserJoined("bob")
+[  0.9s] alice: UserJoined("carol")
+[  1.4s] alice: UserJoined("dave")
+[  2.0s] alice: UserJoined("erin")
+[  2.5s] alice: UserJoined("ghost")
+[  5.5s] alice: connection lost
+[  6.5s] alice: Welcome { replica: "a5fc99f0141e" }
+[  6.5s] alice: RegisterSuccess(["bob", "brave-cat-253", "brave-dog-95", "carol", "dave", "erin", "ghost"])
+[  7.8s] alice: UserLeft("ghost")
+[  0.0s] bob: Welcome { replica: "3e0416c96942" }
+[  0.0s] bob: RegisterSuccess(["alice", "brave-cat-253", "brave-dog-95"])
+[  0.1s] bob: UserJoined("bob")
 [  0.5s] bob: UserJoined("carol")
-[  1.0s] bob: UserJoined("dave")
-[  1.0s] bob: ReceiveFile("demo-ticket")
-[  1.5s] bob: UserJoined("ghost")
-[  4.1s] bob: connection lost
-[  5.1s] bob: Welcome { replica: "server-3" }
-[  5.1s] bob: RegisterSuccess(["alice", "carol", "dave", "ghost"])
-[  7.7s] bob: UserLeft("ghost")
-[  0.0s] carol: Welcome { replica: "server-3" }
-[  0.0s] carol: RegisterSuccess(["alice", "bob"])
+[  1.1s] bob: UserJoined("dave")
+[  1.1s] bob: ReceiveFile("ticket-from-dave")
+[  1.6s] bob: UserJoined("erin")
+[  1.6s] bob: ReceiveFile("ticket-from-erin")
+[  2.1s] bob: UserJoined("ghost")
+[  7.5s] bob: UserLeft("ghost")
+[  0.0s] carol: Welcome { replica: "a5fc99f0141e" }
+[  0.0s] carol: RegisterSuccess(["alice", "bob", "brave-cat-253", "brave-dog-95"])
 [  0.1s] carol: UserJoined("carol")
 [  0.5s] carol: UserJoined("dave")
-[  1.0s] carol: UserJoined("ghost")
-[  7.2s] carol: UserLeft("ghost")
-[  0.0s] dave: Welcome { replica: "server-1" }
-[  0.0s] dave: RegisterSuccess(["alice", "bob", "carol"])
-[  0.0s] dave: sending ticket "demo-ticket" to bob
+[  1.1s] carol: UserJoined("erin")
+[  1.6s] carol: UserJoined("ghost")
+[  6.9s] carol: UserLeft("ghost")
+[  0.0s] dave: Welcome { replica: "3e0416c96942" }
+[  0.0s] dave: RegisterSuccess(["alice", "bob", "brave-cat-253", "brave-dog-95", "carol"])
+[  0.0s] dave: sending ticket "ticket-from-dave" to bob
 [  0.0s] dave: UserJoined("dave")
-[  0.5s] dave: UserJoined("ghost")
-[  6.7s] dave: UserLeft("ghost")
-[  0.0s] ghost: Welcome { replica: "server-2" }
-[  0.0s] ghost: RegisterSuccess(["alice", "bob", "carol", "dave"])
-[  0.0s] ghost: UserJoined("ghost")
-[  2.6s] ghost: connection lost
+[  0.6s] dave: UserJoined("erin")
+[  1.1s] dave: UserJoined("ghost")
+[  6.5s] dave: UserLeft("ghost")
+[  0.0s] erin: Welcome { replica: "a5fc99f0141e" }
+[  0.0s] erin: RegisterSuccess(["alice", "bob", "brave-cat-253", "brave-dog-95", "carol", "dave"])
+[  0.0s] erin: sending ticket "ticket-from-erin" to bob
+[  0.0s] erin: UserJoined("erin")
+[  0.6s] erin: UserJoined("ghost")
+[  5.8s] erin: UserLeft("ghost")
+[  0.0s] ghost: Welcome { replica: "deb632965169" }
+[  0.0s] ghost: RegisterSuccess(["alice", "bob", "brave-cat-253", "brave-dog-95", "carol", "dave", "erin"])
+[  0.1s] ghost: UserJoined("ghost")
+[  3.0s] ghost: connection lost
 
 == 6. The surviving replicas agree, and ghost is gone
-{"local_users":["alice","dave"],"peer_users":{"server-3":["bob","carol"]},"replica":"server-1"}
-{"local_users":["bob","carol"],"peer_users":{"server-1":["alice","dave"]},"replica":"server-3"}
+{"local_users":["alice","brave-dog-95","carol","erin"],"peer_users":{"3e0416c96942":["bob","brave-cat-253","dave"]},"replica":"a5fc99f0141e"}
+{"local_users":["bob","brave-cat-253","dave"],"peer_users":{"a5fc99f0141e":["alice","brave-dog-95","carol","erin"]},"replica":"3e0416c96942"}
 ```
 
 What the output shows:
 
-- Section 3. dave and bob are on different replicas, and bob still receives the ticket.
-- Section 5. bob was on the killed replica. He loses the connection, reconnects to `server-3` one second later, and gets the full user list. No other client receives `UserLeft("bob")`.
-- Section 5. bob loses his connection at 4.1 s and receives `UserLeft("ghost")` at 7.7 s, which is 3.6 seconds after the kill.
-- Section 6. Both surviving replicas list the same four users.
+- Section 1. The load balancer put dave on the same replica as bob, so the script started erin, who landed on a different one.
+- Section 3. erin and bob are on different replicas, and bob still receives erin's ticket.
+- Section 5. alice was on the killed replica. She loses the connection at 5.5 s, reconnects to `a5fc99f0141e` one second later, and gets the full user list. No other client receives `UserLeft("alice")`.
+- Section 5. alice receives `UserLeft("ghost")` at 7.8 s, which is 2.3 seconds after the kill.
+- Section 6. Both browser tabs were also on the killed replica. Each reconnected to a surviving replica, and no client received a `UserLeft` for them.
+- Section 6. Both surviving replicas list the same eight users.
 
 ## How AI was used
 
@@ -254,7 +268,7 @@ The multi-replica work in this repository was built with Claude (Anthropic, mode
 The AI did the following:
 
 - Proposed the design: full snapshots as heartbeats instead of join and leave events, a timeout as the failure detector, and broadcasting tickets instead of routing them.
-- Wrote the server changes (`presence.rs`, `backplane.rs`, the rewrite of `main.rs`), the reconnect logic in the browser client, the `probe` test client, `scripts/kill-demo.sh`, `docker-compose.yml`, the Dockerfiles, and the first version of this README.
+- Wrote the server changes (`presence.rs`, `backplane.rs`, the rewrite of `main.rs`), the reconnect logic and the file saving in the browser client, the `probe` test client, `scripts/kill-demo.sh`, `docker-compose.yml`, the Dockerfiles, and the first version of this README.
 - Wrote and ran the unit tests.
 - Ran `scripts/kill-demo.sh` against three real server processes in its own sandbox. The sandbox had no Docker, no `nats-server`, and no Traefik, so the AI used small stand-in programs for the message bus and the load balancer. The AI could not compile the browser client to WebAssembly there.
 
