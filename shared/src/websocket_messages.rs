@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
 pub enum WebSocketMessage {
+    /// First message on every connection: which server replica accepted it.
+    Welcome {
+        replica: String,
+    },
     Register(String),
     RegisterSuccess(Vec<String>),
     UserJoined(String),
