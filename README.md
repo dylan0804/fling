@@ -2,9 +2,9 @@
 
 A peer-to-peer file transfer app written in Rust. The signaling server runs as three replicas behind a load balancer and stays usable when a replica dies.
 
-This README is the write-up for the Modern Distributed Systems PVL at HFT Stuttgart.
+Some stuffs were added for the Modern Distributed Systems PVL.
 
-Web version (single server on Fly.io): https://it-compiles.dev/fling
+Demo: https://it-compiles.dev/fling
 
 ## What fling does
 
