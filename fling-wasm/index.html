@@ -141,9 +141,27 @@
       });
     }
 
-    window.writeChunk = (name, bytes, size) => {
-      // TODO: Implement file saving logic (e.g., using File System Access API or Blobs)
-      console.log("Received chunk for:", name, "Size:", bytes.length);
+    // The wasm client calls this once per chunk of a received file, and once
+    // more with an empty chunk when the file is complete.
+    const pendingDownloads = new Map();
+    window.writeChunk = async (name, bytes, size) => {
+      if (bytes.length > 0) {
+        if (!pendingDownloads.has(name)) pendingDownloads.set(name, []);
+        // `bytes` points into wasm memory, which is reused after this call.
+        pendingDownloads.get(name).push(bytes.slice());
+        return;
+      }
+
+      const chunks = pendingDownloads.get(name) ?? [];
+      pendingDownloads.delete(name);
+      const url = URL.createObjectURL(new Blob(chunks));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
     }
   </script>
 </body>

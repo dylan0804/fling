@@ -50,8 +50,9 @@ struct WasmNetwork {
 }
 
 impl WasmNetwork {
-    fn new() -> Self {
+    fn new(nickname: String) -> Self {
         let (to_ws, mut from_ui) = mpsc::unbounded::<UIEvent>();
+        let downloads = to_ws.clone();
         let (tx, rx) = mpsc::unbounded::<AppEvent>();
 
         let tx_clone = tx.clone();
@@ -60,7 +61,7 @@ impl WasmNetwork {
             match IrohNode::new().await {
                 Ok(iroh_node) => {
                     let (ws_out, outbox) = mpsc::unbounded::<String>();
-                    spawn_local(run_websocket(outbox, tx_clone_1.clone()));
+                    spawn_local(run_websocket(nickname, outbox, tx_clone_1.clone(), downloads));
 
                     let mut tx_clone = tx_clone.clone();
                     let tx_clone_3 = tx_clone_1.clone();
@@ -428,7 +429,7 @@ fn main() {
             .expect("canvas id isn't an HtmlCanvasElement");
 
         let nickname = get_nickname(&window);
-        let wasm_network = WasmNetwork::new();
+        let wasm_network = WasmNetwork::new(nickname.clone());
 
         let start_result = eframe::WebRunner::new()
             .start(
@@ -466,9 +467,17 @@ fn get_nickname(window: &Window) -> String {
 }
 
 /// Owns the signaling connection. When the connection drops, for example
-/// because the server replica behind it died, this opens a new one and the UI
+/// because the server replica behind it died, this opens a new one and
 /// registers again.
-async fn run_websocket(mut outbox: mpsc::UnboundedReceiver<String>, tx: UnboundedSender<AppEvent>) {
+///
+/// Nothing here waits for the UI. A browser stops drawing a hidden tab, and a
+/// hidden tab must still reconnect and start downloads.
+async fn run_websocket(
+    nickname: String,
+    mut outbox: mpsc::UnboundedReceiver<String>,
+    tx: UnboundedSender<AppEvent>,
+    downloads: UnboundedSender<UIEvent>,
+) {
     loop {
         let ws = match WebSocket::open(WS_URL) {
             Ok(ws) => ws,
@@ -481,14 +490,15 @@ async fn run_websocket(mut outbox: mpsc::UnboundedReceiver<String>, tx: Unbounde
         let (mut write, read) = ws.split();
         let mut read = read.fuse();
 
-        // Resolves when the socket is open or has failed to open.
-        futures::future::poll_fn(|cx| write.poll_ready_unpin(cx)).await.ok();
-        tx.unbounded_send(AppEvent::ReadyToPublishUser).ok();
+        // `send` resolves when the socket is open or has failed to open. A
+        // failure shows up as an error on `read` below.
+        let register = WebSocketMessage::Register(nickname.clone()).to_json();
+        write.send(Message::Text(register)).await.ok();
 
         loop {
             futures::select! {
                 incoming = read.next() => match incoming {
-                    Some(Ok(message)) => process_message(message, tx.clone()).await,
+                    Some(Ok(message)) => process_message(message, &tx, &downloads),
                     Some(Err(_)) | None => break,
                 },
                 outgoing = outbox.next() => match outgoing {
@@ -507,7 +517,7 @@ async fn run_websocket(mut outbox: mpsc::UnboundedReceiver<String>, tx: Unbounde
     }
 }
 
-async fn process_message(message: Message, tx: UnboundedSender<AppEvent>) {
+fn process_message(message: Message, tx: &UnboundedSender<AppEvent>, downloads: &UnboundedSender<UIEvent>) {
     if let Message::Text(s) = message {
         match serde_json::from_str::<WebSocketMessage>(&s) {
             Ok(msg) => match msg {
@@ -525,7 +535,7 @@ async fn process_message(message: Message, tx: UnboundedSender<AppEvent>) {
                     tx.unbounded_send(AppEvent::RemoveUser(nickname)).ok();
                 }
                 WebSocketMessage::ReceiveFile(ticket) => {
-                    tx.unbounded_send(AppEvent::DownloadFile(ticket)).ok();
+                    downloads.unbounded_send(UIEvent::DownloadFile(ticket)).ok();
                 }
                 WebSocketMessage::ErrorDeserializingJson(e) => {
                     tx.unbounded_send(AppEvent::FatalError(
