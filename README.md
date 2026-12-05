@@ -50,8 +50,8 @@ flowchart LR
 | --------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `traefik`             | `traefik:v3.7.9`                                            | Entry point on port 8000. Finds the server replicas through the Docker socket and removes a replica from the pool when its container dies. |
 | `nats`                | `nats:2.12.5`                                               | Message bus between the replicas. Stores nothing.                                                                                          |
-| `server` (3 replicas) | built from `Dockerfile`                                     | Signaling server. Each replica holds the WebSocket connections of its own clients.                                                         |
-| `web`                 | built from `fling-wasm/Dockerfile` on `nginx:1.30.4-alpine` | Serves the browser client.                                                                                                                 |
+| `server` (3 replicas) | `dylan0804/fling-server:0.1.0`, from `Dockerfile`                                     | Signaling server. Each replica holds the WebSocket connections of its own clients.                                                         |
+| `web`                 | `dylan0804/fling-web:0.1.0`, from `fling-wasm/Dockerfile` on `nginx:1.30.4-alpine` | Serves the browser client.                                                                                                                 |
 
 | Package        | Description                                                                                                           |
 | -------------- | --------------------------------------------------------------------------------------------------------------------- |
@@ -113,23 +113,13 @@ The replicas need to tell each other two things, "here are my users" and "delive
 
 ## Run it
 
-You need Docker with Compose, Rust, and [Trunk](https://trunkrs.dev/) with the `wasm32-unknown-unknown` target.
+You need Docker with Compose. The two fling images are on Docker Hub, built for amd64 and arm64.
 
-1. Build the browser client. `FLING_WS_URL` is compiled into the client and points it at Traefik.
+```bash
+docker compose up
+```
 
-   ```bash
-   cd fling-wasm
-   FLING_WS_URL=ws://localhost:8000/ws trunk build --release
-   cd ..
-   ```
-
-2. Start the stack.
-
-   ```bash
-   docker compose up --build
-   ```
-
-3. Open http://localhost:8000 in two browser tabs.
+Then open http://localhost:8000 in two browser tabs.
 
 | URL                          | What it shows                                                       |
 | ---------------------------- | ------------------------------------------------------------------- |
@@ -140,7 +130,27 @@ You need Docker with Compose, Rust, and [Trunk](https://trunkrs.dev/) with the `
 
 Without `NATS_URL` the server runs as a single replica, as it did before. `cd fling-server && cargo run` and the Fly.io deployment use that mode.
 
+### Build the images yourself
+
+You need Rust and [Trunk](https://trunkrs.dev/) with the `wasm32-unknown-unknown` target.
+
+1. Build the browser client. `FLING_WS_URL` is compiled into the client and points it at Traefik.
+
+   ```bash
+   cd fling-wasm
+   FLING_WS_URL=ws://localhost:8000/ws trunk build --release
+   cd ..
+   ```
+
+2. Build both images from this checkout and start the stack.
+
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.build.yml up --build
+   ```
+
 ## Test it
+
+The unit tests and the demo script need Rust.
 
 Unit tests for the user directory, including the failure cases (a replica dies, a user reconnects elsewhere, a stale connection closes late):
 
@@ -173,7 +183,7 @@ In the browser:
 From the terminal, `scripts/kill-demo.sh` runs the same experiment with headless clients and prints what each of them receives. The client `ghost` does not reconnect and stands for a client that died together with its replica.
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 scripts/kill-demo.sh
 ```
 

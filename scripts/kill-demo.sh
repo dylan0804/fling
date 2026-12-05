@@ -2,7 +2,7 @@
 # Kills the server replica that one client is connected to and prints what
 # every client and every surviving replica sees.
 #
-# Start the stack first:  docker compose up -d --build
+# Start the stack first:  docker compose up -d
 # Then run:               scripts/kill-demo.sh
 # Bring the replica back: docker compose up -d
 set -euo pipefail
