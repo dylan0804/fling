@@ -1,1 +1,5 @@
 /target
+/fling-wasm/dist
+/graphify-out
+*.patch
+.DS_Store
