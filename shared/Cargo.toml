@@ -3,12 +3,18 @@ name = "shared"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["client"]
+# Event and UI types for the clients. The server turns this off so that it
+# does not compile the file-dialog and windowing dependencies.
+client = ["dep:rfd"]
+
 [dependencies]
 serde_json.workspace = true
 anyhow.workspace = true
 serde = { workspace = true, features = ["derive"] }
 
-rfd = { version = "0.17.1", features = ["file-handle-inner"] }
+rfd = { version = "0.17.1", features = ["file-handle-inner"], optional = true }
 async-trait = "0.1.89"
 futures = "0.3.31"
 
