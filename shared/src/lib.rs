@@ -1,6 +1,9 @@
+#[cfg(feature = "client")]
 pub mod app_events;
 pub mod app_state;
+#[cfg(feature = "client")]
 pub mod network;
+#[cfg(feature = "client")]
 pub mod ui_events;
 pub mod websocket_messages;
 

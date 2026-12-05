@@ -1,216 +1,221 @@
-use std::{env, net::SocketAddr, sync::Arc};
+use std::{
+    env,
+    fmt::Display,
+    process,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use anyhow::Result;
 use axum::{
+    Json, Router,
     extract::{
+        State, WebSocketUpgrade,
         ws::{Message, WebSocket},
-        ConnectInfo, State, WebSocketUpgrade,
     },
     response::IntoResponse,
-    routing::{any, Router},
+    routing::{any, get},
 };
-use axum_extra::{headers::UserAgent, TypedHeader};
-use dashmap::DashMap;
-use futures_util::{
-    stream::{SplitSink, SplitStream},
-    SinkExt, StreamExt,
-};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::json;
 use shared::websocket_messages::WebSocketMessage;
 use tokio::{
     net::TcpListener,
-    sync::{
-        broadcast,
-        mpsc::{self, Receiver, Sender},
-    },
+    sync::{Notify, mpsc},
 };
 
-#[derive(Clone)]
-struct AppState {
-    users_list: Arc<DashMap<String, Sender<WebSocketMessage>>>,
-    broadcast_tx: tokio::sync::broadcast::Sender<WebSocketMessage>,
+use crate::presence::{Change, ConnId, Directory};
+
+mod backplane;
+mod presence;
+
+type Outbox = mpsc::Sender<WebSocketMessage>;
+
+pub struct Replica {
+    id: String,
+    directory: Mutex<Directory<Outbox>>,
+    /// Wakes the backplane task to publish a fresh snapshot.
+    local_changed: Notify,
+    nats: Option<async_nats::Client>,
+    next_conn: AtomicU64,
 }
 
-impl AppState {
-    fn new() -> Self {
-        let (broadcast_tx, _) = broadcast::channel::<WebSocketMessage>(100);
-        Self {
-            users_list: Arc::new(DashMap::new()),
-            broadcast_tx,
+impl Replica {
+    fn log(&self, line: impl Display) {
+        println!("[{}] {line}", self.id);
+    }
+
+    /// Runs `f` on the directory and tells this replica's clients what
+    /// changed. The lock is held across both, so every client receives its
+    /// user list and the changes after it in the order they happened.
+    fn change(&self, f: impl FnOnce(&mut Directory<Outbox>) -> Vec<Change>) {
+        let mut directory = self.directory.lock().unwrap();
+        for change in f(&mut directory) {
+            let event = match change {
+                Change::Joined(nickname) => WebSocketMessage::UserJoined(nickname),
+                Change::Left(nickname) => WebSocketMessage::UserLeft(nickname),
+            };
+            for outbox in directory.local_handles() {
+                outbox.try_send(event.clone()).ok();
+            }
+        }
+    }
+
+    fn register(&self, nickname: &str, conn: ConnId, outbox: &Outbox) {
+        self.change(|directory| {
+            let changes = directory.register(nickname.to_string(), conn, outbox.clone());
+            let mut others = directory.visible();
+            others.remove(nickname);
+            outbox
+                .try_send(WebSocketMessage::RegisterSuccess(
+                    others.into_iter().collect(),
+                ))
+                .ok();
+            changes
+        });
+        self.local_changed.notify_one();
+        self.log(format_args!("registered user={nickname}"));
+    }
+
+    fn unregister(&self, nickname: &str, conn: ConnId) {
+        self.change(|directory| directory.unregister(nickname, conn));
+        self.local_changed.notify_one();
+        self.log(format_args!("disconnected user={nickname}"));
+    }
+
+    async fn route_ticket(&self, recipient: String, ticket: String) {
+        let local = self.directory.lock().unwrap().local(&recipient).cloned();
+        match (local, &self.nats) {
+            (Some(outbox), _) => {
+                outbox.try_send(WebSocketMessage::ReceiveFile(ticket)).ok();
+                self.log(format_args!("ticket for {recipient} delivered locally"));
+            }
+            (None, Some(nats)) => {
+                match backplane::publish_ticket(nats, recipient.clone(), ticket).await {
+                    Ok(()) => self.log(format_args!("ticket for {recipient} published to NATS")),
+                    Err(e) => self.log(format_args!("ticket for {recipient} lost: {e}")),
+                }
+            }
+            (None, None) => self.log(format_args!("ticket for unknown user {recipient} dropped")),
         }
     }
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let app = Router::new()
-        .route("/ws", any(ws_handler))
-        .with_state(AppState::new());
+    let id = env::var("REPLICA_ID")
+        .or_else(|_| env::var("HOSTNAME"))
+        .unwrap_or_else(|_| format!("pid-{}", process::id()));
+
+    let nats = match env::var("NATS_URL") {
+        Ok(url) => Some(backplane::connect(&url, &id).await?),
+        Err(_) => None,
+    };
+
+    let replica = Arc::new(Replica {
+        id,
+        directory: Mutex::new(Directory::new()),
+        local_changed: Notify::new(),
+        nats: nats.clone(),
+        next_conn: AtomicU64::new(0),
+    });
+
+    match nats {
+        Some(nats) => {
+            replica.log("backplane: NATS");
+            let replica = replica.clone();
+            tokio::spawn(async move {
+                if let Err(e) = backplane::run(replica.clone(), nats).await {
+                    replica.log(format_args!("backplane stopped: {e:#}"));
+                    process::exit(1);
+                }
+            });
+        }
+        None => replica.log("backplane: none (NATS_URL is not set), running as a single replica"),
+    }
 
     let host = env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
     let port = env::var("PORT").unwrap_or_else(|_| "8080".to_string());
-    let addr = format!("{}:{}", host, port);
+    let listener = TcpListener::bind(format!("{host}:{port}")).await?;
+    replica.log(format_args!("listening on {}", listener.local_addr()?));
 
-    let listener = TcpListener::bind(&addr).await.unwrap();
-
-    println!("server running at {:?}", listener.local_addr());
-
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await?;
+    let app = Router::new()
+        .route("/ws", any(ws_handler))
+        .route("/status", get(status))
+        .with_state(replica);
+    axum::serve(listener, app).await?;
 
     Ok(())
 }
 
+/// This replica's view of the system, for demos and tests.
+async fn status(State(replica): State<Arc<Replica>>) -> impl IntoResponse {
+    let directory = replica.directory.lock().unwrap();
+    Json(json!({
+        "replica": replica.id,
+        "local_users": directory.local_users(),
+        "peer_users": directory.peer_users(),
+    }))
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
-    _user_agent: Option<TypedHeader<UserAgent>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    State(state): State<AppState>,
+    State(replica): State<Arc<Replica>>,
 ) -> impl IntoResponse {
-    println!("{addr} connected");
-
-    ws.on_failed_upgrade(|e| {
-        println!("error upgrading ws: {:?}", e);
-    })
-    .on_upgrade(move |socket| handle_socket(socket, state))
+    ws.on_upgrade(move |socket| handle_socket(socket, replica))
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState) {
-    let (sender, receiver) = socket.split();
-    let (tx, rx) = mpsc::channel::<WebSocketMessage>(100);
+async fn handle_socket(socket: WebSocket, replica: Arc<Replica>) {
+    let (mut sink, mut stream) = socket.split();
+    let (outbox, mut outgoing) = mpsc::channel::<WebSocketMessage>(100);
+    let conn: ConnId = replica.next_conn.fetch_add(1, Ordering::Relaxed);
+    let mut nickname: Option<String> = None;
 
-    let broadcast_rx = state.broadcast_tx.subscribe();
-
-    tokio::spawn(write(sender, rx));
-    tokio::spawn(read(receiver, tx.clone(), state));
-    tokio::spawn(broadcast_read(broadcast_rx, tx));
-}
-
-async fn broadcast_read(
-    mut broadcast_rx: tokio::sync::broadcast::Receiver<WebSocketMessage>,
-    tx: tokio::sync::mpsc::Sender<WebSocketMessage>,
-) {
-    while let Ok(websocket_msg) = broadcast_rx.recv().await {
-        match websocket_msg {
-            WebSocketMessage::UserJoined(nickname) => {
-                tx.send(WebSocketMessage::UserJoined(nickname)).await.ok();
-            }
-            WebSocketMessage::UserLeft(nickname) => {
-                tx.send(WebSocketMessage::UserLeft(nickname)).await.ok();
-            }
-            _ => {}
-        }
-    }
-}
-
-async fn write(mut sender: SplitSink<WebSocket, Message>, mut rx: Receiver<WebSocketMessage>) {
-    while let Some(msg) = rx.recv().await {
-        match msg {
-            WebSocketMessage::RegisterSuccess(current_users) => {
-                sender
-                    .send(Message::Text(
-                        WebSocketMessage::RegisterSuccess(current_users)
-                            .to_json()
-                            .into(),
-                    ))
-                    .await
-                    .ok();
-            }
-            WebSocketMessage::UserJoined(nickname) => {
-                sender
-                    .send(Message::Text(
-                        WebSocketMessage::UserJoined(nickname).to_json().into(),
-                    ))
-                    .await
-                    .ok();
-            }
-            WebSocketMessage::UserLeft(nickname) => {
-                sender
-                    .send(Message::Text(
-                        WebSocketMessage::UserLeft(nickname).to_json().into(),
-                    ))
-                    .await
-                    .ok();
-            }
-            WebSocketMessage::ReceiveFile(ticket) => {
-                sender
-                    .send(Message::Text(
-                        WebSocketMessage::ReceiveFile(ticket).to_json().into(),
-                    ))
-                    .await
-                    .ok();
-            }
-
-            // errors
-            WebSocketMessage::ErrorDeserializingJson(e) => {
-                sender
-                    .send(Message::Text(
-                        WebSocketMessage::ErrorDeserializingJson(e).to_json().into(),
-                    ))
-                    .await
-                    .ok();
-            }
-            _ => {}
-        }
-    }
-}
-
-async fn read(mut receiver: SplitStream<WebSocket>, tx: Sender<WebSocketMessage>, state: AppState) {
-    let mut current_username = String::new();
-    while let Some(Ok(msg)) = receiver.next().await {
-        match msg {
-            Message::Text(bytes) => {
-                match serde_json::from_str::<WebSocketMessage>(bytes.as_str()) {
-                    Ok(websocket_msg) => match websocket_msg {
-                        WebSocketMessage::Register(nickname) => {
-                            state.users_list.insert(nickname.clone(), tx.clone());
-                            current_username = nickname.clone();
-
-                            // get the already connected users
-                            let current_users = state
-                                .users_list
-                                .iter()
-                                .map(|r| r.key().clone())
-                                .filter(|n| &current_username != n)
-                                .collect();
-                            tx.send(WebSocketMessage::RegisterSuccess(current_users))
-                                .await
-                                .ok();
-
-                            // notify every1
-                            state
-                                .broadcast_tx
-                                .send(WebSocketMessage::UserJoined(nickname))
-                                .ok();
-                        }
-                        WebSocketMessage::SendFile { recipient, ticket } => {
-                            if let Some(maybe) = state.users_list.get(&recipient) {
-                                let recipient_rx = maybe.value().clone();
-                                recipient_rx
-                                    .send(WebSocketMessage::ReceiveFile(ticket))
-                                    .await
-                                    .ok();
-                            }
-                        }
-                        _ => {}
-                    },
-                    Err(e) => {
-                        tx.send(WebSocketMessage::ErrorDeserializingJson(e.to_string()))
-                            .await
-                            .ok();
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // remove user and notify the others
-    state.users_list.remove(&current_username);
-    state
-        .broadcast_tx
-        .send(WebSocketMessage::UserLeft(current_username))
+    outbox
+        .try_send(WebSocketMessage::Welcome {
+            replica: replica.id.clone(),
+        })
         .ok();
+
+    loop {
+        let message = tokio::select! {
+            incoming = stream.next() => match incoming {
+                Some(Ok(Message::Text(text))) => {
+                    match serde_json::from_str::<WebSocketMessage>(text.as_str()) {
+                        Ok(WebSocketMessage::Register(new)) => {
+                            if let Some(old) = nickname.replace(new.clone()).filter(|old| *old != new) {
+                                replica.unregister(&old, conn);
+                            }
+                            replica.register(&new, conn, &outbox);
+                        }
+                        Ok(WebSocketMessage::SendFile { recipient, ticket }) => {
+                            replica.route_ticket(recipient, ticket).await;
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            outbox.try_send(WebSocketMessage::ErrorDeserializingJson(e.to_string())).ok();
+                        }
+                    }
+                    continue;
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(_)) | None => break,
+            },
+            Some(message) = outgoing.recv() => message,
+        };
+
+        if sink
+            .send(Message::Text(message.to_json().into()))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+
+    if let Some(nickname) = nickname {
+        replica.unregister(&nickname, conn);
+    }
 }

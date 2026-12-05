@@ -4,13 +4,15 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 serde.workspace = true
 serde_json.workspace = true
 futures-util.workspace = true
 anyhow.workspace = true
 
 axum = { version = "0.8.8", features = ["ws", "macros"] }
-axum-extra = { version = "0.12.3", features = ["typed-header"] }
-dashmap = "6.1.0"
-shared = { path = "../shared/" }
+async-nats = { version = "0.53.0", default-features = false, features = ["ring"] }
+shared = { path = "../shared/", default-features = false }
+
+[dev-dependencies]
+tokio-tungstenite = "0.28.0"
