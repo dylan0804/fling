@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use eframe::wasm_bindgen::{self, prelude::wasm_bindgen, JsValue};
 use futures::channel::mpsc::{self, UnboundedSender};
 use futures_util::{SinkExt, StreamExt};
@@ -29,7 +29,13 @@ use crate::iroh_node::IrohNode;
 
 mod iroh_node;
 
-const WS_URL: &str = "wss://fling-server.fly.dev/ws";
+/// Set `FLING_WS_URL` when you build to point the client at another server,
+/// for example `ws://localhost:8000/ws` for the docker compose stack.
+const WS_URL: &str = match option_env!("FLING_WS_URL") {
+    Some(url) => url,
+    None => "wss://fling-server.fly.dev/ws",
+};
+const RECONNECT_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[wasm_bindgen]
 extern "C" {
@@ -44,53 +50,21 @@ struct WasmNetwork {
 }
 
 impl WasmNetwork {
-    fn new() -> Self {
+    fn new(nickname: String) -> Self {
         let (to_ws, mut from_ui) = mpsc::unbounded::<UIEvent>();
+        let downloads = to_ws.clone();
         let (tx, rx) = mpsc::unbounded::<AppEvent>();
 
         let tx_clone = tx.clone();
         spawn_local(async move {
-            let ws_init = async move {
-                let ws = WebSocket::open(WS_URL).context("can't connect to ws")?;
-                let (write, read) = ws.split();
-                Ok::<_, anyhow::Error>((write, read))
-            };
-            let iroh_init = async move {
-                let iroh_node = IrohNode::new().await?;
-                Ok(iroh_node)
-            };
-
-            let mut tx_clone_1 = tx_clone.clone();
-            let result = futures::try_join!(ws_init, iroh_init);
-            match result {
-                Ok(((mut write, mut read), iroh_node)) => {
-                    let tx_clone_2 = tx_clone_1.clone();
-                    spawn_local(async move {
-                        loop {
-                            match read.next().await {
-                                Some(Ok(m)) => process_message(m, tx_clone_2.clone()).await,
-                                Some(Err(e)) => {
-                                    tx_clone_2
-                                        .unbounded_send(AppEvent::FatalError(
-                                            anyhow!(e).context("WebSocket error"),
-                                        ))
-                                        .ok();
-                                    break;
-                                }
-                                None => {
-                                    tx_clone_2
-                                        .unbounded_send(AppEvent::FatalError(anyhow!(
-                                            "WebSocket disconnected"
-                                        )))
-                                        .ok();
-                                    break;
-                                }
-                            }
-                        }
-                    });
+            let tx_clone_1 = tx_clone.clone();
+            match IrohNode::new().await {
+                Ok(iroh_node) => {
+                    let (ws_out, outbox) = mpsc::unbounded::<String>();
+                    spawn_local(run_websocket(nickname, outbox, tx_clone_1.clone(), downloads));
 
                     let mut tx_clone = tx_clone.clone();
-                    let mut tx_clone_3 = tx_clone_1.clone();
+                    let tx_clone_3 = tx_clone_1.clone();
                     spawn_local(async move {
                         while let Some(msg) = from_ui.next().await {
                             match msg {
@@ -165,13 +139,7 @@ impl WasmNetwork {
                                     let json =
                                         WebSocketMessage::SendFile { recipient, ticket }.to_json();
 
-                                    if let Err(e) = write.send(Message::Text(json.into())).await {
-                                        tx_clone_3
-                                            .unbounded_send(AppEvent::FatalError(
-                                                anyhow!(e).context("Websocket send failed"),
-                                            ))
-                                            .ok();
-                                    }
+                                    ws_out.unbounded_send(json).ok();
                                     console::log_1(&"sent".into());
                                 }
                                 UIEvent::DownloadFile(ticket) => {
@@ -396,20 +364,11 @@ impl WasmNetwork {
                                 }
                                 _ => {
                                     let json = msg.to_ws().expect("shouldn't happen");
-                                    let json = json.to_json();
-                                    if let Err(e) = write.send(Message::Text(json)).await {
-                                        tx_clone_3
-                                            .unbounded_send(AppEvent::FatalError(
-                                                anyhow!(e).context("Websocket send failed"),
-                                            ))
-                                            .ok();
-                                    }
+                                    ws_out.unbounded_send(json.to_json()).ok();
                                 }
                             }
                         }
                     });
-
-                    tx_clone_1.send(AppEvent::ReadyToPublishUser).await.ok();
                 }
                 Err(e) => {
                     tx_clone_1
@@ -470,7 +429,7 @@ fn main() {
             .expect("canvas id isn't an HtmlCanvasElement");
 
         let nickname = get_nickname(&window);
-        let wasm_network = WasmNetwork::new();
+        let wasm_network = WasmNetwork::new(nickname.clone());
 
         let start_result = eframe::WebRunner::new()
             .start(
@@ -507,10 +466,64 @@ fn get_nickname(window: &Window) -> String {
     name
 }
 
-async fn process_message(message: Message, tx: UnboundedSender<AppEvent>) {
+/// Owns the signaling connection. When the connection drops, for example
+/// because the server replica behind it died, this opens a new one and
+/// registers again.
+///
+/// Nothing here waits for the UI. A browser stops drawing a hidden tab, and a
+/// hidden tab must still reconnect and start downloads.
+async fn run_websocket(
+    nickname: String,
+    mut outbox: mpsc::UnboundedReceiver<String>,
+    tx: UnboundedSender<AppEvent>,
+    downloads: UnboundedSender<UIEvent>,
+) {
+    loop {
+        let ws = match WebSocket::open(WS_URL) {
+            Ok(ws) => ws,
+            Err(e) => {
+                tx.unbounded_send(AppEvent::FatalError(anyhow!(e).context("can't connect to ws")))
+                    .ok();
+                return;
+            }
+        };
+        let (mut write, read) = ws.split();
+        let mut read = read.fuse();
+
+        // `send` resolves when the socket is open or has failed to open. A
+        // failure shows up as an error on `read` below.
+        let register = WebSocketMessage::Register(nickname.clone()).to_json();
+        write.send(Message::Text(register)).await.ok();
+
+        loop {
+            futures::select! {
+                incoming = read.next() => match incoming {
+                    Some(Ok(message)) => process_message(message, &tx, &downloads),
+                    Some(Err(_)) | None => break,
+                },
+                outgoing = outbox.next() => match outgoing {
+                    Some(json) => {
+                        if write.send(Message::Text(json)).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => return,
+                },
+            }
+        }
+
+        tx.unbounded_send(AppEvent::Disconnected).ok();
+        n0_future::time::sleep(RECONNECT_DELAY).await;
+    }
+}
+
+fn process_message(message: Message, tx: &UnboundedSender<AppEvent>, downloads: &UnboundedSender<UIEvent>) {
     if let Message::Text(s) = message {
         match serde_json::from_str::<WebSocketMessage>(&s) {
             Ok(msg) => match msg {
+                WebSocketMessage::Welcome { replica } => {
+                    tx.unbounded_send(AppEvent::ConnectedTo(replica)).ok();
+                }
                 WebSocketMessage::RegisterSuccess(current_users) => {
                     tx.unbounded_send(AppEvent::RegisterSuccess(current_users))
                         .ok();
@@ -522,7 +535,7 @@ async fn process_message(message: Message, tx: UnboundedSender<AppEvent>) {
                     tx.unbounded_send(AppEvent::RemoveUser(nickname)).ok();
                 }
                 WebSocketMessage::ReceiveFile(ticket) => {
-                    tx.unbounded_send(AppEvent::DownloadFile(ticket)).ok();
+                    downloads.unbounded_send(UIEvent::DownloadFile(ticket)).ok();
                 }
                 WebSocketMessage::ErrorDeserializingJson(e) => {
                     tx.unbounded_send(AppEvent::FatalError(

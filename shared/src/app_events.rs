@@ -1,5 +1,7 @@
 pub enum AppEvent {
     ReadyToPublishUser,
+    ConnectedTo(String),
+    Disconnected,
     RegisterSuccess(Vec<String>),
     AddNewUser(String),
     RemoveUser(String),
