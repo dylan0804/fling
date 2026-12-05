@@ -46,27 +46,27 @@ flowchart LR
     B1 <-.->|file data, peer to peer over iroh| B2
 ```
 
-| Service | Image | Role |
-|---|---|---|
-| `traefik` | `traefik:v3.7.9` | Entry point on port 8000. Finds the server replicas through the Docker socket and removes a replica from the pool when its container dies. |
-| `nats` | `nats:2.12.5` | Message bus between the replicas. Stores nothing. |
-| `server` (3 replicas) | built from `Dockerfile` | Signaling server. Each replica holds the WebSocket connections of its own clients. |
-| `web` | built from `fling-wasm/Dockerfile` on `nginx:1.30.4-alpine` | Serves the browser client. |
+| Service               | Image                                                       | Role                                                                                                                                       |
+| --------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `traefik`             | `traefik:v3.7.9`                                            | Entry point on port 8000. Finds the server replicas through the Docker socket and removes a replica from the pool when its container dies. |
+| `nats`                | `nats:2.12.5`                                               | Message bus between the replicas. Stores nothing.                                                                                          |
+| `server` (3 replicas) | built from `Dockerfile`                                     | Signaling server. Each replica holds the WebSocket connections of its own clients.                                                         |
+| `web`                 | built from `fling-wasm/Dockerfile` on `nginx:1.30.4-alpine` | Serves the browser client.                                                                                                                 |
 
-| Package | Description |
-|---|---|
+| Package        | Description                                                                                                           |
+| -------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `fling-server` | Signaling server. `presence.rs` is the user directory, `backplane.rs` is the NATS code, `main.rs` handles WebSockets. |
-| `fling-wasm` | Browser client, compiled to WebAssembly with [Trunk](https://trunkrs.dev/). |
-| `fling-native` | Desktop client. |
-| `ui` | The egui interface that both clients share. |
-| `shared` | Message types that the server and the clients share. |
+| `fling-wasm`   | Browser client, compiled to WebAssembly with [Trunk](https://trunkrs.dev/).                                           |
+| `fling-native` | Desktop client.                                                                                                       |
+| `ui`           | The egui interface that both clients share.                                                                           |
+| `shared`       | Message types that the server and the clients share.                                                                  |
 
 ### How the replicas share the user list
 
 Every replica publishes a **snapshot** on the NATS subject `fling.presence`. A snapshot is the full list of users connected to that replica:
 
 ```json
-{"replica": "3f2a9c1d0b7e", "users": ["happy-cat-12", "calm-fox-7"]}
+{ "replica": "3f2a9c1d0b7e", "users": ["happy-cat-12", "calm-fox-7"] }
 ```
 
 A replica publishes its snapshot whenever a user connects or disconnects, and also once per second as a heartbeat. Every replica keeps the latest snapshot of every other replica. A user is online if any replica lists them. When that combined list changes, the replica tells its own clients with `user_joined` or `user_left`.
@@ -94,13 +94,13 @@ A client reconnects under the nickname it already had. Registering twice has the
 
 The replicas need to tell each other two things, "here are my users" and "deliver this ticket". Both are short-lived broadcasts, and old messages have no value. Core NATS pub/sub matches that need and nothing more.
 
-| Option | Why not |
-|---|---|
-| Sticky sessions or a single replica | Does not solve the problem. Two users on different replicas still cannot see each other. |
-| Shared database (Postgres, Redis keys) as the user list | A replica that crashes cannot delete its rows, so the store needs TTLs and refresh writes. Clients also need to be told about changes, so pub/sub is needed on top anyway. |
-| Redis Pub/Sub | Would work the same way. NATS was chosen because pub/sub is its whole purpose, the server is one small binary without configuration, the Rust client reconnects and re-subscribes by itself, and NATS can be clustered later without changing the application. |
-| Kafka, RabbitMQ, NATS JetStream | They persist and replay messages. Replaying an old user list is wrong, and the heartbeat already repairs lost messages. |
-| Replicas talk to each other directly (gossip) | Each replica would need to discover the others. With NATS a replica needs one address. |
+| Option                                                  | Why not                                                                                                                                                                                                                                                        |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sticky sessions or a single replica                     | Does not solve the problem. Two users on different replicas still cannot see each other.                                                                                                                                                                       |
+| Shared database (Postgres, Redis keys) as the user list | A replica that crashes cannot delete its rows, so the store needs TTLs and refresh writes. Clients also need to be told about changes, so pub/sub is needed on top anyway.                                                                                     |
+| Redis Pub/Sub                                           | Would work the same way. NATS was chosen because pub/sub is its whole purpose, the server is one small binary without configuration, the Rust client reconnects and re-subscribes by itself, and NATS can be clustered later without changing the application. |
+| Kafka, RabbitMQ, NATS JetStream                         | They persist and replay messages. Replaying an old user list is wrong, and the heartbeat already repairs lost messages.                                                                                                                                        |
+| Replicas talk to each other directly (gossip)           | Each replica would need to discover the others. With NATS a replica needs one address.                                                                                                                                                                         |
 
 ## Guarantees and limits
 
@@ -117,26 +117,26 @@ You need Docker with Compose, Rust, and [Trunk](https://trunkrs.dev/) with the `
 
 1. Build the browser client. `FLING_WS_URL` is compiled into the client and points it at Traefik.
 
-	```bash
-	cd fling-wasm
-	FLING_WS_URL=ws://localhost:8000/ws trunk build --release
-	cd ..
-	```
+   ```bash
+   cd fling-wasm
+   FLING_WS_URL=ws://localhost:8000/ws trunk build --release
+   cd ..
+   ```
 
 2. Start the stack.
 
-	```bash
-	docker compose up --build
-	```
+   ```bash
+   docker compose up --build
+   ```
 
 3. Open http://localhost:8000 in two browser tabs.
 
-| URL | What it shows |
-|---|---|
-| http://localhost:8000 | fling |
+| URL                          | What it shows                                                       |
+| ---------------------------- | ------------------------------------------------------------------- |
+| http://localhost:8000        | fling                                                               |
 | http://localhost:8000/status | One replica's view of the system. Reload to reach the next replica. |
-| http://localhost:8001 | Traefik dashboard. The `signaling` service lists the live replicas. |
-| http://localhost:8222/connz | NATS monitoring. Lists one connection per replica. |
+| http://localhost:8001        | Traefik dashboard. The `signaling` service lists the live replicas. |
+| http://localhost:8222/connz  | NATS monitoring. Lists one connection per replica.                  |
 
 Without `NATS_URL` the server runs as a single replica, as it did before. `cd fling-server && cargo run` and the Fly.io deployment use that mode.
 
@@ -162,9 +162,9 @@ In the browser:
 1. Read the server id in the header of one tab, for example `3f2a9c1d0b7e`.
 2. Kill that replica.
 
-	```bash
-	docker kill 3f2a9c1d0b7e
-	```
+   ```bash
+   docker kill 3f2a9c1d0b7e
+   ```
 
 3. The tab shows "Connecting..." for about a second and then comes back with a different server id. The other tab keeps showing the user the whole time.
 4. `docker compose logs server | grep heartbeat` shows the two surviving replicas dropping the dead one.
@@ -260,18 +260,3 @@ What the output shows:
 - Section 5. alice receives `UserLeft("ghost")` at 7.8 s, which is 2.3 seconds after the kill.
 - Section 6. Both browser tabs were also on the killed replica. Each reconnected to a surviving replica, and no client received a `UserLeft` for them.
 - Section 6. Both surviving replicas list the same eight users.
-
-## How AI was used
-
-The multi-replica work in this repository was built with Claude (Anthropic, model Claude Fable 5.2) in one agentic coding session. The goal, the done criteria, and the constraints (three replicas behind Traefik, NATS as the backplane, pinned image versions) were given to the AI as a prompt.
-
-The AI did the following:
-
-- Proposed the design: full snapshots as heartbeats instead of join and leave events, a timeout as the failure detector, and broadcasting tickets instead of routing them.
-- Wrote the server changes (`presence.rs`, `backplane.rs`, the rewrite of `main.rs`), the reconnect logic and the file saving in the browser client, the `probe` test client, `scripts/kill-demo.sh`, `docker-compose.yml`, the Dockerfiles, and the first version of this README.
-- Wrote and ran the unit tests.
-- Ran `scripts/kill-demo.sh` against three real server processes in its own sandbox. The sandbox had no Docker, no `nats-server`, and no Traefik, so the AI used small stand-in programs for the message bus and the load balancer. The AI could not compile the browser client to WebAssembly there.
-
-The AI did not run the Docker Compose stack, the real NATS server, Traefik, or the browser client. Those were built and run by hand on a Mac with the commands in this README.
-
-The original fling application (the iroh file transfer, the egui interface, the single-replica signaling server) existed before this work.
