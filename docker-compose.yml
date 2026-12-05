@@ -22,8 +22,7 @@ services:
       - "127.0.0.1:8222:8222"
 
   server:
-    build: .
-    image: fling-server:0.1.0
+    image: dylan0804/fling-server:0.1.0
     # The server does not handle SIGTERM itself. An init process makes
     # `docker compose down` stop it at once.
     init: true
@@ -40,8 +39,7 @@ services:
       - traefik.http.services.signaling.loadbalancer.server.port=8080
 
   web:
-    build: ./fling-wasm
-    image: fling-web:0.1.0
+    image: dylan0804/fling-web:0.1.0
     labels:
       - traefik.enable=true
       - traefik.http.routers.web.rule=PathPrefix(`/`)
