@@ -16,6 +16,7 @@ kill_replica=${KILL_CMD:-docker kill}
 cargo build --quiet -p fling-server --example probe
 probe=target/debug/examples/probe
 logs=$(mktemp -d)
+clients=(alice bob carol)
 trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
 
 start_probe() {
@@ -36,24 +37,41 @@ replica_views() {
 	done | sort -u | grep .
 }
 
-echo "== 1. Five clients connect through the load balancer"
+echo "== 1. Clients connect through the load balancer"
 start_probe alice --reconnect
 start_probe bob --reconnect
 start_probe carol --reconnect
-start_probe dave --reconnect --send bob demo-ticket
+
+# The load balancer decides where a client lands, so start senders until one
+# is on a different replica than bob. Its ticket then has to cross NATS.
+sender=
+for name in dave erin frank; do
+	start_probe "$name" --reconnect --send bob "ticket-from-$name"
+	clients+=("$name")
+	if [ "$(replica_of "$name")" != "$(replica_of bob)" ]; then
+		sender=$name
+		break
+	fi
+done
+if [ -z "$sender" ]; then
+	echo "No sender landed on a different replica than bob. Are three replicas running?" >&2
+	exit 1
+fi
+
 start_probe ghost
+clients+=(ghost)
 sleep 2
-for name in alice bob carol dave ghost; do
+for name in "${clients[@]}"; do
 	echo "$name is on replica $(replica_of "$name")"
 done
 
 echo
-echo "== 2. Every replica reports the same five users (GET /status)"
+echo "== 2. Every replica reports the same users (GET /status)"
 replica_views
 
 echo
-echo "== 3. A ticket from dave ($(replica_of dave)) reaches bob ($(replica_of bob))"
-grep ReceiveFile "$logs/bob.log"
+echo "== 3. A ticket from $sender ($(replica_of "$sender")) reaches bob ($(replica_of bob))"
+grep "ticket-from-$sender" "$logs/bob.log"
 
 victim=$(replica_of ghost)
 echo
@@ -64,7 +82,9 @@ sleep 6
 
 echo
 echo "== 5. What each client received (seconds since the client started)"
-cat "$logs"/alice.log "$logs"/bob.log "$logs"/carol.log "$logs"/dave.log "$logs"/ghost.log
+for name in "${clients[@]}"; do
+	cat "$logs/$name.log"
+done
 
 echo
 echo "== 6. The surviving replicas agree, and ghost is gone"
