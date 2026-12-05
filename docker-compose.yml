@@ -1,0 +1,49 @@
+name: fling
+
+services:
+  traefik:
+    image: traefik:v3.7.9
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --entrypoints.web.address=:80
+      # The dashboard is unauthenticated. It is bound to 127.0.0.1 below.
+      - --api.insecure=true
+    ports:
+      - "8000:80"
+      - "127.0.0.1:8001:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  nats:
+    image: nats:2.12.5
+    command: ["--http_port", "8222"]
+    ports:
+      - "127.0.0.1:8222:8222"
+
+  server:
+    build: .
+    image: fling-server:0.1.0
+    # The server does not handle SIGTERM itself. An init process makes
+    # `docker compose down` stop it at once.
+    init: true
+    environment:
+      NATS_URL: nats://nats:4222
+    depends_on:
+      - nats
+    deploy:
+      replicas: 3
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.signaling.rule=PathPrefix(`/ws`) || Path(`/status`)
+      - traefik.http.routers.signaling.entrypoints=web
+      - traefik.http.services.signaling.loadbalancer.server.port=8080
+
+  web:
+    build: ./fling-wasm
+    image: fling-web:0.1.0
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.web.rule=PathPrefix(`/`)
+      - traefik.http.routers.web.entrypoints=web
+      - traefik.http.services.web.loadbalancer.server.port=80
