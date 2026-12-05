@@ -1,0 +1,11 @@
+# Builds the two fling images from this checkout and does not pull them.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up --build
+#
+# Run `trunk build --release` in fling-wasm first. The web image copies its output.
+services:
+  server:
+    build: .
+
+  web:
+    build: ./fling-wasm
