@@ -9,6 +9,7 @@ egui.workspace = true
 futures-util.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
+num_cpus.workspace = true
 
 log = "0.4.29"
 ui = { path = "../ui/" }
@@ -20,11 +21,11 @@ web-sys = { version = "0.3.70", features = [
   "Crypto",
   "FileReader",
   "Blob",
-  "ReadableStream",
-  "ReadableStreamDefaultReader",
 ] }
-iroh = { version = "0.95.1", default-features = false }
-iroh-blobs = { version = "0.97.0", default-features = false }
+iroh = { version = "1.6.0", default-features = false, features = ["tls-ring"] }
+iroh-blobs = { version = "0.105.0", default-features = false }
 futures = "0.3.31"
+n0-future = "0.3.2"
+tracing = { version = "0.1", features = ["log"] }
 rfd = { version = "0.17.1", features = ["file-handle-inner"] }
 bytes = "1.11.0"

@@ -4,7 +4,6 @@ use anyhow::anyhow;
 use eframe::CreationContext;
 use egui::{ahash::{HashSet, HashSetExt}, vec2, Align2, Color32, CornerRadius, Id, LayerId, ProgressBar, RichText, Stroke, Vec2, Widget};
 use egui_toast::{ToastKind, Toasts};
-use rfd::FileHandle;
 use shared::{app_events::AppEvent, app_state::AppState, network::Network, ui_events::UIEvent, websocket_messages::WebSocketMessage};
 
 mod toast;
@@ -16,14 +15,21 @@ pub struct UI<N> {
     users: HashSet<String>,
     toasts: Toasts,
     files: Vec<rfd::FileHandle>,
-    download_dir: PathBuf,
     is_downloading: bool,
     is_importing: bool,
     progress: f32,
+
+    #[cfg(not(target_arch = "wasm32"))] 
+    download_dir: PathBuf,
 }
 
 impl<N: Network> UI<N> {
-    pub fn new(cc: &CreationContext, nickname: String, download_dir: PathBuf, network: N) -> Self {
+    pub fn new(
+        cc: &CreationContext, 
+        nickname: String, 
+        #[cfg(not(target_arch = "wasm32"))] download_dir: PathBuf, 
+        network: N
+    ) -> Self {
         egui_material_icons::initialize(&cc.egui_ctx);
 
         let toasts = Toasts::new()
@@ -38,12 +44,15 @@ impl<N: Network> UI<N> {
             is_importing: false,
             progress: 0.,
             nickname,
-            download_dir,
             network,
             toasts,
+
+            #[cfg(not(target_arch = "wasm32"))] 
+            download_dir
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))] 
     fn cleanup(&mut self) {
         let temp_dir = self.download_dir.join(format!("fling-{}", self.nickname));
         if let Err(e) = std::fs::remove_dir_all(&temp_dir) {
@@ -76,6 +85,16 @@ impl<N: Network> eframe::App for UI<N> {
             .color(Color32::from_rgb(80, 200, 120))
             .size(12.0);
 
+        // notification bar
+        #[cfg(target_arch = "wasm32")]
+        egui::TopBottomPanel::top("wasm_notice")
+            .frame(egui::Frame::new().fill(Color32::from_rgb(35, 35, 35)).inner_margin(8.0))
+            .show(ctx, |ui| {
+                 ui.vertical_centered(|ui| {
+                    ui.label(RichText::new("WASM quirk: 100MB limit per fling. Refresh to clear memory!").color(accent_color).size(15.0));
+                 });
+            });
+
         // top panel
         egui::TopBottomPanel::top("header")
             .frame(egui::Frame::new().fill(bg_dark).inner_margin(12.0))
@@ -86,6 +105,7 @@ impl<N: Network> eframe::App for UI<N> {
                 });
             });
 
+        
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(bg_dark).inner_margin(16.0))
             .show(ctx, |ui| {
@@ -292,7 +312,7 @@ impl<N: Network> eframe::App for UI<N> {
                                     let dropped_files = i.raw.dropped_files.iter()
                                         .map(|d| {
                                             let pb = d.path.clone().unwrap_or_default();
-                                            FileHandle::from(pb)
+                                            rfd::FileHandle::from(pb)
                                         })
                                         .collect::<Vec<_>>();
                                     self.files.extend(dropped_files);
@@ -339,6 +359,7 @@ impl<N: Network> eframe::App for UI<N> {
             });
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.cleanup();
     }
