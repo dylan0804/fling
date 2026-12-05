@@ -180,7 +180,31 @@ In the browser:
 4. `docker compose logs server | grep heartbeat` shows the two surviving replicas dropping the dead one.
 5. `docker compose up -d` starts a third replica again.
 
-From the terminal, `scripts/kill-demo.sh` runs the same experiment with headless clients and prints what each of them receives. The client `ghost` does not reconnect and stands for a client that died together with its replica.
+### Screenshots
+
+Two browser tabs connected to different replicas. Each header shows the id of its replica, and each tab lists the other under **Online**.
+
+![Two tabs on different replicas](docs/two-tabs.png)
+
+The Traefik dashboard lists three live servers for the `signaling` service.
+
+![Traefik with three replicas](docs/traefik-3-replicas.png)
+
+After `docker kill 94e055c597be`, the replica of the right tab, Traefik has removed the dead server and routes to the remaining two.
+
+![Traefik after the kill](docs/traefik-after-kill.png)
+
+`docker compose up -d` starts only the killed replica again. The other containers keep running.
+
+![docker kill and docker compose up](docs/kill-and-restart.png)
+
+Traefik lists three servers again.
+
+![Traefik with three replicas again](docs/traefik-restored.png)
+
+### From the terminal
+
+`scripts/kill-demo.sh` runs the same experiment with headless clients and prints what each of them receives. The client `ghost` does not reconnect and stands for a client that died together with its replica.
 
 ```bash
 docker compose up -d
