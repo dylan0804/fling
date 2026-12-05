@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::{anyhow, Result};
 use futures_util::{stream, StreamExt};
-use iroh::{protocol::Router, Endpoint};
+use iroh::{address_lookup::MemoryLookup, endpoint::presets, protocol::Router, Endpoint};
 use iroh_blobs::{
     api::{
         blobs::{AddBytesOptions, AddPathOptions, AddProgressItem},
@@ -21,6 +21,8 @@ use tokio::sync::mpsc::UnboundedSender;
 
 pub struct IrohNode {
     pub endpoint: Endpoint,
+    /// Peer addresses we learned out-of-band (from blob tickets).
+    pub address_book: MemoryLookup,
     pub store: FsStore,
     pub blobs: BlobsProtocol,
     _router: Router,
@@ -28,7 +30,12 @@ pub struct IrohNode {
 
 impl IrohNode {
     pub async fn new(download_dir: PathBuf, path: String) -> Result<Self> {
-        let endpoint = Endpoint::bind().await?;
+        let endpoint = Endpoint::bind(presets::N0).await?;
+        let address_book = MemoryLookup::new();
+        endpoint
+            .address_lookup()
+            .map_err(|e| anyhow!(e))?
+            .add(address_book.clone());
         let store = FsStore::load(download_dir.join(format!("fling-{}", path))).await?;
         let blobs = BlobsProtocol::new(&store, None);
         let router = Router::builder(endpoint.clone())
@@ -37,6 +44,7 @@ impl IrohNode {
 
         Ok(Self {
             endpoint,
+            address_book,
             store,
             blobs,
             _router: router,

@@ -2,7 +2,10 @@ use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use eframe::wasm_bindgen::JsCast;
 use futures::{channel::mpsc::UnboundedSender, SinkExt, StreamExt};
-use iroh::{protocol::Router, Endpoint};
+use iroh::{
+    address_lookup::MemoryLookup, defaults::prod, endpoint::presets, protocol::Router, Endpoint,
+    EndpointAddr, RelayMap, RelayMode, RelayUrl, TransportAddr,
+};
 use iroh_blobs::{
     api::{blobs::AddProgressItem, TempTag},
     format::collection::Collection,
@@ -22,13 +25,23 @@ use web_sys::{
 
 pub struct IrohNode {
     pub endpoint: Endpoint,
+    /// Peer addresses we learned out-of-band (from blob tickets).
+    pub address_book: MemoryLookup,
     pub store: MemStore,
     _router: Router,
 }
 
 impl IrohNode {
     pub async fn new() -> Result<Self> {
-        let endpoint = Endpoint::bind().await?;
+        let endpoint = Endpoint::builder(presets::N0)
+            .relay_mode(RelayMode::Custom(dotless_default_relays()))
+            .bind()
+            .await?;
+        let address_book = MemoryLookup::new();
+        endpoint
+            .address_lookup()
+            .map_err(|e| anyhow!(e))?
+            .add(address_book.clone());
 
         let store = MemStore::default();
         let blobs_protocol = BlobsProtocol::new(&store, None);
@@ -38,6 +51,7 @@ impl IrohNode {
 
         Ok(Self {
             endpoint,
+            address_book,
             store,
             _router: router,
         })
@@ -133,4 +147,60 @@ async fn chunk_blob(blob: Blob, mut tx: UnboundedSender<Result<Bytes, std::io::E
             }
         }
     }
+}
+
+/// Removes a trailing root dot from the host of a relay URL
+/// ("https://euc1-1.relay.n0.iroh.link./" -> "https://euc1-1.relay.n0.iroh.link/").
+///
+/// WebKit (Safari, and every browser on iOS) fails the TLS handshake to
+/// hosts written with a trailing dot, which iroh's default relay URLs use.
+/// See https://github.com/n0-computer/iroh/issues/4550
+fn strip_host_dot(url: &str) -> String {
+    let Some(scheme_end) = url.find("://") else {
+        return url.to_string();
+    };
+    let host_start = scheme_end + 3;
+    let host_end = url[host_start..]
+        .find(|c| c == '/' || c == ':')
+        .map(|i| host_start + i)
+        .unwrap_or(url.len());
+    if host_end > host_start && url[..host_end].ends_with('.') {
+        format!("{}{}", &url[..host_end - 1], &url[host_end..])
+    } else {
+        url.to_string()
+    }
+}
+
+/// iroh's default (n0) relays, without the trailing dot.
+fn dotless_default_relays() -> RelayMap {
+    [
+        prod::NA_EAST_RELAY_HOSTNAME,
+        prod::NA_WEST_RELAY_HOSTNAME,
+        prod::EU_RELAY_HOSTNAME,
+        prod::AP_RELAY_HOSTNAME,
+    ]
+    .into_iter()
+    .map(|host| {
+        format!("https://{}/", host.trim_end_matches('.'))
+            .parse::<RelayUrl>()
+            .expect("valid relay url")
+    })
+    .collect()
+}
+
+/// Same address, with trailing dots removed from relay URLs, so a ticket made
+/// by an older build (or the native app) can still be dialed from WebKit.
+pub fn without_relay_dots(addr: &EndpointAddr) -> EndpointAddr {
+    let addrs = addr
+        .addrs
+        .iter()
+        .map(|a| match a {
+            TransportAddr::Relay(url) => strip_host_dot(url.as_str())
+                .parse::<RelayUrl>()
+                .map(TransportAddr::Relay)
+                .unwrap_or_else(|_| a.clone()),
+            other => other.clone(),
+        })
+        .collect();
+    EndpointAddr { id: addr.id, addrs }
 }

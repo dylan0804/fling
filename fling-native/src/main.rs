@@ -149,6 +149,12 @@ impl NativeNetwork {
                                             }
                                         }
 
+                                        // The ticket carries the sender's full address (relay URL etc.);
+                                        // register it so we don't depend on a DNS lookup to find the sender.
+                                        iroh_node
+                                            .address_book
+                                            .add_endpoint_info(ticket.addr().clone());
+
                                         let downloader =
                                             iroh_node.store.downloader(&iroh_node.endpoint);
                                         match downloader
@@ -172,7 +178,7 @@ impl NativeNetwork {
                                                         iroh_node
                                                             .endpoint
                                                             .connect(
-                                                                ticket.addr().id,
+                                                                ticket.addr().clone(),
                                                                 iroh_blobs::ALPN
                                                             )
                                                             .await,
@@ -243,7 +249,7 @@ impl NativeNetwork {
                                                     }
                                                     Err(e) => {
                                                         tx_clone
-                                                            .send(AppEvent::FatalError(e.context(
+                                                            .send(AppEvent::FatalError(anyhow!(e).context(
                                                                 "Error loading collection",
                                                             )))
                                                             .ok();
@@ -253,7 +259,7 @@ impl NativeNetwork {
                                             Err(e) => {
                                                 tx_clone
                                                     .send(AppEvent::FatalError(
-                                                        e.context("Download failed"),
+                                                        anyhow!(e).context("Download failed"),
                                                     ))
                                                     .ok();
                                             }

@@ -116,8 +116,47 @@ impl WasmNetwork {
                                     };
                                     tx_clone_3.unbounded_send(AppEvent::ImportDone).ok();
 
+                                    // In iroh 1.x, addr() may not contain a relay URL yet. A ticket without one
+                                    // can't be dialed from a browser, so wait until we're connected to a relay.
+                                    if n0_future::time::timeout(
+                                        std::time::Duration::from_secs(10),
+                                        iroh_node.endpoint.online(),
+                                    )
+                                    .await
+                                    .is_err()
+                                    {
+                                        // Not connected to a relay: show iroh's own view of why.
+                                        let statuses = iroh::Watcher::get(&mut iroh_node.endpoint.home_relay_status());
+                                        let detail = if statuses.is_empty() {
+                                            "no home relay selected yet".to_string()
+                                        } else {
+                                            statuses
+                                                .iter()
+                                                .map(|st| {
+                                                    format!(
+                                                        "{} connected={} incompatible={} error={}",
+                                                        st.url(),
+                                                        st.is_connected(),
+                                                        st.is_protocol_incompatible(),
+                                                        st.last_error().map(|e| format!("{e:#}")).unwrap_or_else(|| "none".into())
+                                                    )
+                                                })
+                                                .collect::<Vec<_>>()
+                                                .join("; ")
+                                        };
+                                        console::log_1(&format!("relay status: {detail}").into());
+                                        tx_clone_3
+                                            .unbounded_send(AppEvent::FatalError(anyhow!(
+                                                "Not connected to a relay after 10s: {detail}"
+                                            )))
+                                            .ok();
+                                        continue;
+                                    }
+                                    let my_addr = iroh_node.endpoint.addr();
+                                    console::log_1(&format!("sender addr in ticket: {:?}", my_addr).into());
+
                                     let ticket = BlobTicket::new(
-                                        iroh_node.endpoint.addr(),
+                                        my_addr,
                                         tt.hash(),
                                         iroh_blobs::BlobFormat::HashSeq,
                                     )
@@ -178,10 +217,38 @@ impl WasmNetwork {
                                         }
                                     }
 
-                                    let downloader =
-                                        iroh_node.store.downloader(&iroh_node.endpoint);
-                                    match downloader
-                                        .download(ticket.hash(), Some(ticket.addr().id))
+                                    // The ticket carries the sender's full address (relay URL etc.);
+                                    // register it so we don't depend on a DNS lookup to find the sender.
+                                    iroh_node
+                                        .address_book
+                                        .add_endpoint_info(crate::iroh_node::without_relay_dots(ticket.addr()));
+
+                                    console::log_1(&format!("ticket addr: {:?}", ticket.addr()).into());
+
+                                    // Connect ourselves (instead of the Downloader, which swallows the
+                                    // real error) so a failure shows *why* it failed.
+                                    let connection = match iroh_node
+                                        .endpoint
+                                        .connect(crate::iroh_node::without_relay_dots(ticket.addr()), iroh_blobs::ALPN)
+                                        .await
+                                    {
+                                        Ok(c) => c,
+                                        Err(e) => {
+                                            tx_clone
+                                                .send(AppEvent::FatalError(
+                                                    anyhow!(e).context("Failed to connect to sender"),
+                                                ))
+                                                .await
+                                                .ok();
+                                            continue;
+                                        }
+                                    };
+
+                                    // fetch the collection blob (raw hash) over that connection
+                                    match iroh_node
+                                        .store
+                                        .remote()
+                                        .fetch(connection.clone(), ticket.hash())
                                         .await
                                     {
                                         Ok(_) => {
@@ -196,14 +263,7 @@ impl WasmNetwork {
                                             );
 
                                             if !local_info.is_complete() {
-                                                let connection = try_or_continue!(
-                                                    iroh_node
-                                                        .endpoint
-                                                        .connect(ticket.addr().id, iroh_blobs::ALPN)
-                                                        .await,
-                                                    tx_clone,
-                                                    "Failed to connect to sender"
-                                                );
+                                                let connection = connection.clone();
                                                 let (_, size) = try_or_continue!(
                                                     get_hash_seq_and_sizes(
                                                         &connection,
@@ -310,7 +370,7 @@ impl WasmNetwork {
                                                 Err(e) => {
                                                     tx_clone
                                                         .send(AppEvent::FatalError(
-                                                            e.context("Error loading collection"),
+                                                            anyhow!(e).context("Error loading collection"),
                                                         ))
                                                         .await
                                                         .ok();
@@ -320,7 +380,7 @@ impl WasmNetwork {
                                         Err(e) => {
                                             tx_clone
                                                 .send(AppEvent::FatalError(
-                                                    e.context("Download failed"),
+                                                    anyhow!(e).context("Download failed"),
                                                 ))
                                                 .await
                                                 .ok();
