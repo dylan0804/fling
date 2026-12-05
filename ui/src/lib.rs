@@ -12,6 +12,7 @@ pub struct UI<N> {
     network: N,
     app_state: AppState,
     nickname: String,
+    replica: Option<String>,
     users: HashSet<String>,
     toasts: Toasts,
     files: Vec<rfd::FileHandle>,
@@ -44,6 +45,7 @@ impl<N: Network> UI<N> {
             is_importing: false,
             progress: 0.,
             nickname,
+            replica: None,
             network,
             toasts,
 
@@ -102,6 +104,9 @@ impl<N: Network> eframe::App for UI<N> {
                 ui.horizontal(|ui| {
                     ui.label(online_icon.clone());
                     ui.label(RichText::new(&self.nickname).strong().size(14.0));
+                    if let Some(replica) = &self.replica {
+                        ui.label(RichText::new(format!("via server {replica}")).color(text_dim).size(12.0));
+                    }
                 });
             });
 
@@ -113,6 +118,12 @@ impl<N: Network> eframe::App for UI<N> {
                 while let Some(app_event) = self.network.try_recv() {
                     match app_event {
                         AppEvent::ReadyToPublishUser => self.app_state = AppState::PublishUser,
+                        AppEvent::ConnectedTo(replica) => self.replica = Some(replica),
+                        AppEvent::Disconnected => {
+                            self.app_state = AppState::Connecting;
+                            self.replica = None;
+                            self.users.clear();
+                        }
                         AppEvent::RegisterSuccess(current_users) => {
                             let users = HashSet::from_iter(current_users);
                             self.users = users;
